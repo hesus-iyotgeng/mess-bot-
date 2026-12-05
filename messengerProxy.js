@@ -24,7 +24,7 @@ function getMessengerProxyUrl() {
 
   const raw = String(process.env.PROXY_URL || "").trim();
 
-  // No configured proxy: use direct mode.
+  // No PROXY_URL means direct mode.
   if (!raw) return null;
 
   let parsed;
@@ -34,8 +34,11 @@ function getMessengerProxyUrl() {
     throw new Error("PROXY_URL is invalid.");
   }
 
-  if (!["http:", "https:"].includes(parsed.protocol) ||
-      !parsed.hostname || !parsed.port) {
+  if (
+    !["http:", "https:"].includes(parsed.protocol) ||
+    !parsed.hostname ||
+    !parsed.port
+  ) {
     throw new Error("PROXY_URL must include HTTP(S), hostname, and port.");
   }
 
@@ -121,6 +124,10 @@ async function verifyMessengerProxy() {
           : safeError(error, proxyUrl);
 
         failures.push(provider.name + ": " + reason);
+        console.warn(
+          "[PROXY] " + provider.name +
+          " probe failed (" + reason + ")."
+        );
       }
     }
 
