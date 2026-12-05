@@ -39,6 +39,10 @@ function normalizeReactionConfig(value = {}) {
 }
 
 async function loadMessengerProxyMode() {
+  const proxyUrlConfigured = Boolean(
+    String(process.env.PROXY_URL || "").trim()
+  );
+
   try {
     await db.query(
       `CREATE TABLE IF NOT EXISTS eclipse_dashboard_preferences (
@@ -47,25 +51,56 @@ async function loadMessengerProxyMode() {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )`
     );
+
     const { rows } = await db.query(
       "SELECT preference_value FROM eclipse_dashboard_preferences WHERE preference_key = $1 LIMIT 1",
       ["messenger_proxy_enabled"]
     );
-    // Missing preference is deliberately fail-closed to the existing proxy-only behavior.
-    const enabled = rows[0]?.preference_value !== false;
+
+    const proxyRequested = rows[0]?.preference_value !== false;
+    const enabled = proxyRequested && proxyUrlConfigured;
+
     setMessengerProxyEnabled(enabled);
     process.env.ECLIPSE_MESSENGER_PROXY_MODE = enabled ? "proxy" : "direct";
+
     await messengerProxyUsage.initialize(db, {
-      onLimit: status => pushDashboardEvent("proxy", "Messenger proxy bandwidth safety cap reached. New logins are blocked until the next monthly cycle or owner review.", { failure_kind: "proxy_bandwidth_hard_stop", used_bytes: status.used_bytes }),
-      onWarning: (level, status) => pushDashboardEvent("proxy", level === "critical" ? "Messenger proxy bandwidth usage is critical (1.7 GB of 2 GB). New connections will stop at 1.8 GB." : "Messenger proxy bandwidth reached 1.4 GB of 2 GB.", { failure_kind: "proxy_bandwidth_" + level, used_bytes: status.used_bytes })
+      onLimit: status => pushDashboardEvent(
+        "proxy",
+        "Messenger proxy bandwidth safety cap reached. New logins are blocked until the next monthly cycle or owner review.",
+        {
+          failure_kind: "proxy_bandwidth_hard_stop",
+          used_bytes: status.used_bytes
+        }
+      ),
+      onWarning: (level, status) => pushDashboardEvent(
+        "proxy",
+        level === "critical"
+          ? "Messenger proxy bandwidth usage is critical (1.7 GB of 2 GB). New connections will stop at 1.8 GB."
+          : "Messenger proxy bandwidth reached 1.4 GB of 2 GB.",
+        {
+          failure_kind: "proxy_bandwidth_" + level,
+          used_bytes: status.used_bytes
+        }
+      )
     });
-    console.log("[PROXY] Active Messenger network mode: " + (enabled ? "PROXY" : "RENDER DIRECT"));
+
+    console.log(
+      "[PROXY] Active Messenger network mode: " +
+      (enabled ? "PROXY" : "RENDER DIRECT")
+    );
+
     return enabled;
   } catch (error) {
-    setMessengerProxyEnabled(true);
-    process.env.ECLIPSE_MESSENGER_PROXY_MODE = "proxy";
-    console.error("[PROXY] Could not load saved network mode; keeping PROXY ON:", error?.message || error);
-    return true;
+    setMessengerProxyEnabled(proxyUrlConfigured);
+    process.env.ECLIPSE_MESSENGER_PROXY_MODE =
+      proxyUrlConfigured ? "proxy" : "direct";
+
+    console.error(
+      "[PROXY] Could not load saved network mode:",
+      error?.message || error
+    );
+
+    return proxyUrlConfigured;
   }
 }
 
