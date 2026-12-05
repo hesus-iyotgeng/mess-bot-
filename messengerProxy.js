@@ -1,3 +1,4 @@
+
 "use strict";
 
 const axios = require("axios");
@@ -20,21 +21,26 @@ function isMessengerProxyEnabled() {
 
 function getMessengerProxyUrl() {
   if (!messengerProxyEnabled) return null;
+
   const raw = String(process.env.PROXY_URL || "").trim();
-  if (!raw) throw new Error("PROXY_URL is required for Messenger transport.");
+
+  // No configured proxy: use direct mode.
+  if (!raw) return null;
 
   let parsed;
   try {
     parsed = new URL(raw);
   } catch {
-    throw new Error("PROXY_URL is invalid; expected an authenticated HTTP(S) proxy URL.");
+    throw new Error("PROXY_URL is invalid.");
   }
 
-  if (!["http:", "https:"].includes(parsed.protocol) || !parsed.hostname || !parsed.port) {
-    throw new Error("PROXY_URL must include an HTTP(S) scheme, hostname, and port.");
+  if (!["http:", "https:"].includes(parsed.protocol) ||
+      !parsed.hostname || !parsed.port) {
+    throw new Error("PROXY_URL must include HTTP(S), hostname, and port.");
   }
+
   if (!parsed.username || !parsed.password) {
-    throw new Error("PROXY_URL must include proxy authentication credentials.");
+    throw new Error("PROXY_URL must include authentication credentials.");
   }
 
   return raw;
@@ -48,67 +54,87 @@ function safeError(error, proxyUrl) {
 }
 
 async function verifyMessengerProxy() {
-  if (!messengerProxyEnabled) {
-    return { mode: "direct", provider: null, ip: null, country: null, city: null };
-  }
   const proxyUrl = getMessengerProxyUrl();
-  if (verificationPromise && verifiedProxyUrl === proxyUrl) return verificationPromise;
 
-  const agent = messengerProxyUsage.instrumentAgent(new HttpsProxyAgent(proxyUrl));
+  if (!proxyUrl) {
+    console.log("[PROXY] No PROXY_URL configured. Direct mode selected.");
+    return {
+      mode: "direct",
+      provider: null,
+      ip: null,
+      country: null,
+      city: null
+    };
+  }
+
+  if (verificationPromise && verifiedProxyUrl === proxyUrl) {
+    return verificationPromise;
+  }
+
+  const agent = messengerProxyUsage.instrumentAgent(
+    new HttpsProxyAgent(proxyUrl)
+  );
+
   const providers = [
     { name: "ipinfo.io", url: "https://ipinfo.io/json" },
-    { name: "ipwho.is", url: "https://ipwho.is/" },
+    { name: "ipwho.is", url: "https://ipwho.is/" }
   ];
 
   const currentVerification = (async () => {
     const failures = [];
+
     for (const provider of providers) {
       try {
         const response = await axios.get(provider.url, {
           httpsAgent: agent,
           proxy: false,
           timeout: 15000,
-          headers: { Accept: "application/json" },
+          headers: { Accept: "application/json" }
         });
+
         const data = response.data || {};
         const ip = String(data.ip || "").trim();
-        const country = String(data.country || data.country_code || "").trim().toUpperCase();
+        const country = String(
+          data.country || data.country_code || ""
+        ).trim().toUpperCase();
         const city = String(data.city || "").trim();
+
         if (!ip || !country || data.success === false) {
           throw new Error("incomplete geo-IP response");
         }
 
         console.log(
-          "[PROXY] Geo-IP probe exit: " + ip + " | " + (city || "Unknown city") + ", " + country +
-          ". This verifies the probe only; Messenger HTTP/MQTT routing must be confirmed separately."
+          "[PROXY] Geo-IP probe exit: " +
+          ip + " | " + (city || "Unknown city") + ", " + country
         );
-        if (country !== "PH") {
-          console.warn("[PROXY] Proxy exit is not reported in the Philippines.");
-        } else if (city.toLowerCase() !== "manila") {
-          console.warn("[PROXY] Geo-IP did not identify Manila; reported city: " + (city || "unknown") + ".");
-        }
-        return { ip, country, city, provider: provider.name };
+
+        return {
+          mode: "proxy",
+          ip,
+          country,
+          city,
+          provider: provider.name
+        };
       } catch (error) {
         const reason = Number(error?.response?.status)
           ? "HTTP " + error.response.status
           : safeError(error, proxyUrl);
+
         failures.push(provider.name + ": " + reason);
-        console.warn(
-          "[PROXY] " + provider.name + " probe failed (" + reason + "); " +
-          (provider === providers[providers.length - 1] ? "no fallback remains." : "trying fallback.")
-        );
       }
     }
-    throw new Error("Proxy egress verification failed: " + failures.join("; "));
+
+    throw new Error(
+      "Proxy egress verification failed: " + failures.join("; ")
+    );
   })();
 
   verifiedProxyUrl = proxyUrl;
   verificationPromise = currentVerification;
+
   try {
     return await currentVerification;
   } catch (error) {
-    // Do not cache a rejected probe. A temporary provider/proxy outage must
-    // not permanently prevent a later Messenger login attempt.
     if (verificationPromise === currentVerification) {
       verificationPromise = null;
       verifiedProxyUrl = null;
@@ -117,4 +143,9 @@ async function verifyMessengerProxy() {
   }
 }
 
-module.exports = { getMessengerProxyUrl, verifyMessengerProxy, setMessengerProxyEnabled, isMessengerProxyEnabled };
+module.exports = {
+  getMessengerProxyUrl,
+  verifyMessengerProxy,
+  setMessengerProxyEnabled,
+  isMessengerProxyEnabled
+};
